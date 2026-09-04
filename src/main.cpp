@@ -36,6 +36,9 @@ unsigned long lastUpdate = 0;
 unsigned long lastTimerPrint = 0;
 uint32_t siteId = 9185;
 String stationName = "SKOGSKYRKOGARDEN";
+String savedWifiSsid;
+String savedWifiPassword;
+bool setupMode = false;
 uint8_t selectedModes = DEFAULT_MODES;
 
 struct Departure {
@@ -65,18 +68,33 @@ void showMessage(const String &title, const String &detail = "") {
   display.display();
 }
 
-void connectWifi() {
+bool tryConnectWifi(const String &ssid, const String &password) {
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  showMessage("Connecting to WiFi");
-
-  while (WiFi.status() != WL_CONNECTED) {
+  WiFi.disconnect(false);
+  WiFi.begin(ssid.c_str(), password.c_str());
+  Serial.printf("Connecting to WiFi '%s'\n", ssid.c_str());
+  for (int attempt = 0; attempt < 60 && WiFi.status() != WL_CONNECTED; ++attempt) {
     delay(500);
     Serial.print('.');
   }
   Serial.println();
-  Serial.println(WiFi.localIP());
-  Serial.printf("Configuration page: http://%s/\n", WiFi.localIP().toString().c_str());
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("WiFi connected: ");
+    Serial.println(WiFi.localIP());
+    return true;
+  }
+  Serial.println("WiFi connection failed");
+  WiFi.disconnect(false);
+  return false;
+}
+
+void startSetupAccessPoint() {
+  setupMode = true;
+  WiFi.mode(WIFI_AP);
+  WiFi.disconnect(false);
+  WiFi.softAP("SL-Board-Setup");
+  WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
+  Serial.printf("Setup AP started at %s\n", WiFi.softAPIP().toString().c_str());
 }
 
 void loadConfiguration() {
@@ -84,9 +102,140 @@ void loadConfiguration() {
   siteId = preferences.getUInt("site_id", 9185);
   stationName = preferences.getString("station", "SKOGSKYRKOGARDEN");
   selectedModes = preferences.getUChar("modes", DEFAULT_MODES);
+  savedWifiSsid = preferences.getString("wifi_ssid", "");
+  savedWifiPassword = preferences.getString("wifi_password", "");
 }
 
+void handleScanNetworks() {
+  int networkCount = WiFi.scanNetworks();
+  JsonDocument document;
+  JsonArray networks = document.to<JsonArray>();
+  for (int index = 0; index < networkCount; ++index) {
+    JsonObject network = networks.add<JsonObject>();
+    network["ssid"] = WiFi.SSID(index);
+    network["rssi"] = WiFi.RSSI(index);
+    network["auth"] = WiFi.encryptionType(index) == WIFI_AUTH_OPEN ? "open" : "secured";
+  }
+  String response;
+  serializeJson(document, response);
+  server.send(200, "application/json", response);
+}
+
+void handleSaveWifi() {
+  JsonDocument document;
+  DeserializationError error = deserializeJson(document, server.arg("plain"));
+  String ssid = document["ssid"] | server.arg("ssid");
+  String password = document["password"] | server.arg("password");
+
+  if (error || ssid.length() == 0) {
+    server.send(400, "text/plain", "Enter a valid Wi-Fi SSID.");
+    return;
+  }
+
+  savedWifiSsid = ssid;
+  savedWifiPassword = password;
+  preferences.putString("wifi_ssid", savedWifiSsid);
+  preferences.putString("wifi_password", savedWifiPassword);
+
+  server.send(200, "application/json", "{\"status\":\"saved\"}");
+  delay(500);
+
+  if (tryConnectWifi(savedWifiSsid, savedWifiPassword)) {
+    setupMode = false;
+    WiFi.mode(WIFI_STA);
+    Serial.printf("Redirecting to station dashboard at http://%s/\n", WiFi.localIP().toString().c_str());
+  } else {
+    startSetupAccessPoint();
+  }
+}
+
+const char setupPage[] PROGMEM = R"rawliteral(
+<!doctype html>
+<html lang="en">
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Connect to Wi-Fi</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; display: grid; place-items: center; min-height: 100vh; }
+    .card { width: min(92vw, 38rem); background: #111827; border: 1px solid #334155; border-radius: 16px; padding: 1.5rem; box-shadow: 0 16px 50px rgba(0,0,0,0.35); }
+    h1 { margin-top: 0; font-size: 1.7rem; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    input, select, button { width: 100%; box-sizing: border-box; margin-top: .4rem; padding: .8rem .9rem; font: inherit; border-radius: 10px; border: 1px solid #475569; }
+    input, select { background: #0b1120; color: #e2e8f0; }
+    button { margin-top: 1.2rem; background: #22c55e; color: #06210d; border: none; font-weight: 700; cursor: pointer; }
+    #status { min-height: 1.4rem; margin-top: 1rem; color: #93c5fd; }
+    .small { font-size: .9rem; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Connect the board to Wi‑Fi</h1>
+    <p class="small">Choose a network below or type it manually.</p>
+    <form id="wifiForm">
+      <label for="ssid">Wi‑Fi SSID</label>
+      <input id="ssid" name="ssid" type="text" placeholder="Your network name" required>
+      <label for="networks">Available networks</label>
+      <select id="networks">
+        <option value="">Select a network</option>
+      </select>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" placeholder="Password">
+      <button type="submit">Connect</button>
+    </form>
+    <div id="status" role="status"></div>
+  </div>
+  <script>
+    const form = document.getElementById('wifiForm');
+    const networksSelect = document.getElementById('networks');
+    const ssidInput = document.getElementById('ssid');
+    const status = document.getElementById('status');
+
+    async function loadNetworks() {
+      try {
+        const response = await fetch('/api/scan');
+        const list = await response.json();
+        networksSelect.innerHTML = '<option value="">Select a network</option>' + list.map(item => <option value="${item.ssid}">${item.ssid}</option>).join('');
+      } catch (error) {
+        status.textContent = 'Unable to scan networks right now.';
+      }
+    }
+
+    networksSelect.addEventListener('change', function () {
+      if (this.value) {
+        ssidInput.value = this.value;
+      }
+    });
+
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      status.textContent = 'Connecting...';
+      const payload = JSON.stringify({ ssid: ssidInput.value.trim(), password: document.getElementById('password').value });
+      const response = await fetch('/api/wifi', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload
+      });
+      if (response.ok) {
+        status.textContent = 'Connected. Redirecting...';
+        setTimeout(() => window.location.href = '/', 1200);
+      } else {
+        const message = await response.text();
+        status.textContent = message || 'Could not save the Wi‑Fi settings.';
+      }
+    });
+
+    loadNetworks();
+  </script>
+</body>
+</html>
+)rawliteral";
+
 void handleRoot() {
+  if (WiFi.getMode() == WIFI_AP || WiFi.status() != WL_CONNECTED) {
+    server.send(200, "text/html", setupPage);
+    return;
+  }
+
   static const char page[] PROGMEM = R"rawliteral(
 <!doctype html>
 <html lang="en">
@@ -222,6 +371,27 @@ void handleRoot() {
 </html>
 )rawliteral";
   server.send(200, "text/html", page);
+}
+
+void startWebServer() {
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/stations.jsonl", HTTP_GET, []() {
+    File stations = LittleFS.open("/stations.jsonl", "r");
+    if (!stations) {
+      server.send(404, "text/plain", "Station database not found. Upload LittleFS.");
+      return;
+    }
+    server.streamFile(stations, "application/x-ndjson");
+    stations.close();
+  });
+  server.on("/api/config", HTTP_GET, handleGetConfiguration);
+  server.on("/api/config", HTTP_POST, handleSaveConfiguration);
+  server.on("/api/search", HTTP_GET, handleSearch);
+  server.on("/api/departures", HTTP_GET, handleDepartures);
+  server.on("/api/scan", HTTP_GET, handleScanNetworks);
+  server.on("/api/wifi", HTTP_POST, handleSaveWifi);
+  server.begin();
+  Serial.println("Web server started");
 }
 
 void handleGetConfiguration() {
@@ -515,8 +685,21 @@ void setup() {
     }
   }
 
-  connectWifi();
+  if (savedWifiSsid.length() > 0) {
+    if (!tryConnectWifi(savedWifiSsid, savedWifiPassword)) {
+      startSetupAccessPoint();
+    }
+  } else {
+    startSetupAccessPoint();
+  }
+
   startWebServer();
+  if (setupMode) {
+    showMessage("Setup mode", "Connect to SL-Board-Setup");
+    Serial.println("Setup mode enabled. Connect to SSID: SL-Board-Setup");
+    return;
+  }
+
   clockClient.begin();
   showMessage("Loading departures");
   fetchDepartures();
