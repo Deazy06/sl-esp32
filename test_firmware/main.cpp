@@ -273,6 +273,7 @@ void handleRoot() {
     const departures = document.querySelector('#departures');
     const timer = document.querySelector('#timer');
     let searchInProgress = false;
+    let departuresRequestInProgress = false;
     let seconds = 15;
     let stations = [];
     function tick() { timer.textContent = seconds; seconds = seconds > 0 ? seconds - 1 : 15; }
@@ -295,7 +296,8 @@ void handleRoot() {
       stations = text.trim().split('\n').map(line => JSON.parse(line));
     });
     async function loadDepartures() {
-      if (searchInProgress) return;
+      if (searchInProgress || departuresRequestInProgress) return;
+      departuresRequestInProgress = true;
       try {
         const response = await fetch('/api/departures');
         if (!response.ok) throw new Error(await response.text());
@@ -306,6 +308,7 @@ void handleRoot() {
         ).join('') : 'No metro departures found.';
         seconds = 15;
       } catch (error) { departures.textContent = 'Could not load departures: ' + error.message; }
+      finally { departuresRequestInProgress = false; }
     }
     setInterval(loadDepartures, 15000);
     fetch('/api/config').then(response => response.json()).then(config => {
@@ -555,6 +558,7 @@ void printDepartures() {
     Serial.println("HTTP setup failed");
     return;
   }
+  http.setTimeout(5000);
 
   int status = http.GET();
   if (status != HTTP_CODE_OK) {
