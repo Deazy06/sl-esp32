@@ -1,50 +1,60 @@
-# SL departures on ESP32
+# SL-avgångstavla, HUB75 LED-matris
 
-> **Ny version:** SL-tavlan för HUB75 LED-matris (128x32) finns i [`sl_departure_board/`](sl_departure_board/README.md). Beskrivningen nedan gäller den äldre OLED-versionen i `src/`.
+ESP32 + 2 × 64×32 HUB75-paneler (128×32) som visar live-avgångar från SL. Rad 1–2 visar nästa två avgångar, rad 3 rullar störningar eller senare avgångar. Wi-Fi, station och transportslag ställs in via en webbsida på tavlan.
 
-## Hardware
+Författare: Deazy06
 
-- ESP32 Dev Module
-- SSD1306 128x64 I2C OLED
-- OLED VCC -> 3.3V
-- OLED GND -> GND
-- OLED SDA -> GPIO 21
-- OLED SCL -> GPIO 22
+## Hårdvara
 
-## First run
+ESP32 Dev Module (dual-core) och två kedjade 64×32 HUB75-paneler.
 
-1. Copy `include/secrets.example.h` to `include/secrets.h`.
-2. Put your Wi-Fi name and password in `include/secrets.h`.
-3. Open this folder in VS Code.
-4. Connect the ESP32 by USB.
-5. Use PlatformIO: Build, then Upload.
-6. Open the serial monitor at 115200 if you need diagnostics.
+| Signal | GPIO | Signal | GPIO |
+|--------|------|--------|------|
+| R1 | 25 | A | 23 |
+| G1 | 27 | B | 19 |
+| B1 | 26 | C | 5 |
+| R2 | 14 | D | 17 |
+| G2 | 13 | E | – |
+| B2 | 12 | LAT | 4 |
+| CLK | 16 | OE | 18 |
 
-The sketch requests site 9185 every 15 seconds, keeps only `METRO` departures, displays two, and caches the following two in memory for later use. It currently uses `setInsecure()` to simplify first testing; add certificate validation before deploying outside your home.
+## Bibliotek (Arduino IDE)
 
-## Configure the station
+- ESP32-HUB75-MatrixPanel-I2S-DMA
+- ArduinoJson version 7
 
-After the ESP32 connects to Wi-Fi, open the configuration URL printed in the serial monitor. The page lets you change the station name and SL site ID. The settings are saved in flash and survive reboots. Use the PC prototype to find a site ID:
+WiFi, HTTPClient, WebServer, LittleFS och Preferences ingår i ESP32-kärnan.
 
-```text
-python sl_test.py search <station name>
-```
+## Komma igång
 
-## Test without the OLED
+1. Klona repot och öppna `sl-esp32.ino` i Arduino IDE. Mappen måste heta `sl-esp32`, samma som filen, vilket den gör när du klonar.
+2. Valfritt: kopiera `secrets.example.h` till `secrets.h` och fyll i Wi-Fi. Annars ställer du in Wi-Fi via webbsidan.
+3. Ladda upp koden till kortet.
+4. Ladda upp stationslistan: mappen `data/` i repots rot innehåller `stations.jsonl`. Installera pluginet [arduino-littlefs-upload](https://github.com/earlephilhower/arduino-littlefs-upload) (Arduino IDE 2.2.1 eller nyare), stäng Serial Monitor och kör "Upload LittleFS" med Ctrl+Shift+P.
 
-The separate `esp32test` environment runs on the ESP32 without requiring the OLED. It prints the metro departures to Serial and serves the same station configuration page:
+Utan steg 4 fungerar tavlan, men stationssökningen på webbsidan saknar data. Du kan då skriva in station och site-id manuellt.
 
-```text
-pio run -e esp32test -t upload
-pio device monitor -e esp32test
-```
+## Wi-Fi och webbgränssnitt
 
-The station database is uploaded separately to LittleFS:
+- Har tavlan inget Wi-Fi sparat startar den nätverket `SL-Board-Setup`. Anslut och öppna `http://192.168.4.1/`.
+- Tavlan hittas sedan på IP-adressen som skrivs i Serial Monitor (115200 baud), eller på `http://sl-tavla.local/` om din enhet stöder mDNS.
+- Wi-Fi måste vara 2.4 GHz.
+- Sidan `/wifi` byter nätverk, och `/` väljer station och transportslag. Inställningarna sparas i flash.
 
-```text
-pio run -e esp32test -t upload --upload-port COM4
-pio run -e esp32test -t uploadfs --upload-port COM4
-pio device monitor --port COM4 --baud 115200
-```
+## Hur det fungerar
 
-Open the `Web GUI` URL printed in Serial from a device on the same Wi-Fi. Search SL stations, select `Use`, or enter a site ID directly. The page shows the available metro departures and refreshes every 15 seconds. The Serial monitor prints the same departures and a one-second countdown. SL's current API has no separate arrivals endpoint, so arrivals are not available from this integration. The normal `esp32dev` environment still builds the OLED firmware from `src/main.cpp`.
+- `loop()` ritar bara skärmen, ungefär var 35:e ms, med dubbelbuffring.
+- All nätverkstrafik körs i en egen FreeRTOS-task, så HTTPS-anrop hackar inte rullningen.
+- Avgångar hämtas var 15:e sekund, störningar var 60:e.
+- Förlorad anslutning eller misslyckade anrop visar status på skärmen, och senast kända avgångar ligger kvar.
+- Ingen API-nyckel behövs, SL:s API:er är öppna. TLS använder `setInsecure()`, så lägg till certifikatkontroll innan tavlan används utanför hemmet.
+
+Inställningar som `FETCH_INTERVAL_MS`, `DEFAULT_SITE_ID` och `INCLUDE_DETAILS` finns överst i `.ino`-filen.
+
+## Station och site-id
+
+`data/stations.jsonl` har en JSON-rad per station: `{"id":9185,"name":"Skogskyrkogården","note":""}`. Du kan också slå upp site-id med Python-prototypen: `python prototype/sl_test.py search <namn>`.
+
+## Prototyper
+
+Mappen [`prototype/`](prototype/README.md) innehåller de tidigare versionerna: Python-skriptet `sl_test.py` och en PlatformIO-version för en 128×64 OLED-skärm. De används inte av tavlan.

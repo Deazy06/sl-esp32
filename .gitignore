@@ -1,5 +1,4 @@
-.pio/ 
-.vscode/ 
-include/secrets.h 
-*.log 
-sl_departure_board/secrets.h
+.pio/
+.vscode/
+secrets.h
+*.log
