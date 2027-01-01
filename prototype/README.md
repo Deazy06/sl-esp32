@@ -1,6 +1,6 @@
 # SL departures on ESP32
 
-> **Ny version:** SL-tavlan för HUB75 LED-matris (128x32) finns i [`sl_departure_board/`](sl_departure_board/README.md). Beskrivningen nedan gäller den äldre OLED-versionen i `src/`.
+> This is the older OLED version. The current board, with a 128x32 HUB75 LED matrix, is in the [repo root](../README.md).
 
 ## Hardware
 

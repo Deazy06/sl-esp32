@@ -2,3 +2,10 @@
 .vscode/
 secrets.h
 *.log
+# Python virtual environment
+Lib/
+Scripts/
+Include/
+pyvenv.cfg
+__pycache__/
+*.pyc
