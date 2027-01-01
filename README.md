@@ -1,12 +1,16 @@
-# SL-avgångstavla, HUB75 LED-matris
+# SL departure board
 
-ESP32 + 2 × 64×32 HUB75-paneler (128×32) som visar live-avgångar från SL. Rad 1–2 visar nästa två avgångar, rad 3 rullar störningar eller senare avgångar. Wi-Fi, station och transportslag ställs in via en webbsida på tavlan.
+A wall display that shows live departures from Stockholm's public transport (SL). It runs on an ESP32 with two 64x32 LED panels side by side.
 
-Författare: Deazy06
+- **Rows 1 and 2:** the next two departures
+- **Row 3:** scrolling disruption messages, or later departures when there are none
 
-## Hårdvara
+You set the Wi-Fi, station and transport types from a web page on the board. The display text is in Swedish, and the web page is in English.
 
-ESP32 Dev Module (dual-core) och två kedjade 64×32 HUB75-paneler.
+## Hardware
+
+- ESP32 board with two cores (I use a D1 R32)
+- Two chained 64x32 HUB75 panels (mine are P2.5)
 
 | Signal | GPIO | Signal | GPIO |
 |--------|------|--------|------|
@@ -14,47 +18,62 @@ ESP32 Dev Module (dual-core) och två kedjade 64×32 HUB75-paneler.
 | G1 | 27 | B | 19 |
 | B1 | 26 | C | 5 |
 | R2 | 14 | D | 17 |
-| G2 | 13 | E | – |
+| G2 | 13 | E | not used |
 | B2 | 12 | LAT | 4 |
 | CLK | 16 | OE | 18 |
 
-## Bibliotek (Arduino IDE)
+If the picture is upside down, change `setRotation(2)` to `setRotation(0)` in `sl-esp32.ino`.
+
+## Libraries
+
+Install these in the Arduino IDE:
 
 - ESP32-HUB75-MatrixPanel-I2S-DMA
-- ArduinoJson version 7
+- ArduinoJson 7
 
-WiFi, HTTPClient, WebServer, LittleFS och Preferences ingår i ESP32-kärnan.
+Everything else comes with the ESP32 core.
 
-## Komma igång
+## Setup
 
-1. Klona repot och öppna `sl-esp32.ino` i Arduino IDE. Mappen måste heta `sl-esp32`, samma som filen, vilket den gör när du klonar.
-2. Valfritt: kopiera `secrets.example.h` till `secrets.h` och fyll i Wi-Fi. Annars ställer du in Wi-Fi via webbsidan.
-3. Ladda upp koden till kortet.
-4. Ladda upp stationslistan: mappen `data/` i repots rot innehåller `stations.jsonl`. Installera pluginet [arduino-littlefs-upload](https://github.com/earlephilhower/arduino-littlefs-upload) (Arduino IDE 2.2.1 eller nyare), stäng Serial Monitor och kör "Upload LittleFS" med Ctrl+Shift+P.
+1. Clone the repo and open `sl-esp32.ino` in the Arduino IDE. Keep the folder name `sl-esp32`, because it has to match the file name.
+2. Upload the sketch to the board.
+3. Upload the station list in `data/`. Install the [arduino-littlefs-upload](https://github.com/earlephilhower/arduino-littlefs-upload) plugin (needs Arduino IDE 2.2.1 or newer), close the Serial Monitor, press Ctrl+Shift+P and run "Upload LittleFS".
+4. Connect to the Wi-Fi network `SL-Board-Setup`, open `http://192.168.4.1/` and enter your Wi-Fi details. The network must be 2.4 GHz.
+5. Open `http://sl-tavla.local/` and pick your station. If that address doesn't work, use the IP address shown in the Serial Monitor (115200 baud).
 
-Utan steg 4 fungerar tavlan, men stationssökningen på webbsidan saknar data. Du kan då skriva in station och site-id manuellt.
+If you skip step 3, the board still works, but you can't search for stations. You have to type in the station name and site ID yourself.
 
-## Wi-Fi och webbgränssnitt
+You can also set the Wi-Fi in code: copy `secrets.example.h` to `secrets.h` and fill it in before you upload.
 
-- Har tavlan inget Wi-Fi sparat startar den nätverket `SL-Board-Setup`. Anslut och öppna `http://192.168.4.1/`.
-- Tavlan hittas sedan på IP-adressen som skrivs i Serial Monitor (115200 baud), eller på `http://sl-tavla.local/` om din enhet stöder mDNS.
-- Wi-Fi måste vara 2.4 GHz.
-- Sidan `/wifi` byter nätverk, och `/` väljer station och transportslag. Inställningarna sparas i flash.
+## Finding a site ID
 
-## Hur det fungerar
+Each line in `data/stations.jsonl` is one station:
 
-- `loop()` ritar bara skärmen, ungefär var 35:e ms, med dubbelbuffring.
-- All nätverkstrafik körs i en egen FreeRTOS-task, så HTTPS-anrop hackar inte rullningen.
-- Avgångar hämtas var 15:e sekund, störningar var 60:e.
-- Förlorad anslutning eller misslyckade anrop visar status på skärmen, och senast kända avgångar ligger kvar.
-- Ingen API-nyckel behövs, SL:s API:er är öppna. TLS använder `setInsecure()`, så lägg till certifikatkontroll innan tavlan används utanför hemmet.
+```json
+{"id":9185,"name":"Skogskyrkogården","note":""}
+```
 
-Inställningar som `FETCH_INTERVAL_MS`, `DEFAULT_SITE_ID` och `INCLUDE_DETAILS` finns överst i `.ino`-filen.
+You can also search with the Python prototype:
 
-## Station och site-id
+```
+python prototype/sl_test.py search <name>
+```
 
-`data/stations.jsonl` har en JSON-rad per station: `{"id":9185,"name":"Skogskyrkogården","note":""}`. Du kan också slå upp site-id med Python-prototypen: `python prototype/sl_test.py search <namn>`.
+## How it works
 
-## Prototyper
+- The main loop only draws the display, about every 35 ms. Networking and the web page run in separate FreeRTOS tasks on the other core, so slow requests don't make the scrolling stutter.
+- Departures update every 15 seconds and disruptions every 60 seconds.
+- If the connection drops, the board shows a status message and keeps the last known departures.
+- Settings are saved in flash, so they survive a restart.
 
-Mappen [`prototype/`](prototype/README.md) innehåller de tidigare versionerna: Python-skriptet `sl_test.py` och en PlatformIO-version för en 128×64 OLED-skärm. De används inte av tavlan.
+You can change the update interval, default station and amount of disruption text at the top of `sl-esp32.ino`.
+
+## Security
+
+SL's APIs are open, so you don't need an API key. The board doesn't check TLS certificates (`setInsecure()`), and the web page has no password. Only use it on a network you trust.
+
+## Prototypes
+
+[`prototype/`](prototype/README.md) has the earlier versions: a Python script and a PlatformIO build for a small OLED display. The board doesn't use them.
+
+Made by [Deazy06](https://github.com/Deazy06).
